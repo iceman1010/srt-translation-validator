@@ -813,4 +813,95 @@ class ValidatorGatesTest extends TestCase
         $this->assertContains('invalid_format', $types);
         $this->assertNotContains('source_corruption_inherited', $types, 'Only a verbatim match proves inheritance');
     }
+
+    /**
+     * Error #78 class (2026-11-30, cs->sl): the source's timing line itself
+     * is malformed - a broken arrow ("00:10:36,447 - -> 00:10:41,043"). The
+     * engine echoes it fused with cue index and text into its own malformed
+     * timing line, so no whole-line verbatim match can exist; the
+     * attribution correlates on the timestamp values instead.
+     */
+    private function writeBrokenArrowPair(string $sourceTimingLine): array
+    {
+        $source = $this->tmp . '/broken-arrow-source.cs.srt';
+        file_put_contents($source, implode("\n", [
+            '109',
+            '00:10:32,151 --> 00:10:38,071',
+            'Musel jsem mu říct, že i dospělí',
+            'dělají občas chyby.',
+            '',
+            '110',
+            $sourceTimingLine,
+            '- Nehraj si před těma dětma na filosofa.',
+            'Prostě dělej svou práci.',
+            '',
+            '111',
+            '00:10:41,369 --> 00:10:45,681',
+            'Není třeba být filozofický vychovatel.',
+            '',
+            '',
+        ]));
+
+        $translation = $this->tmp . '/broken-arrow-target.sl.srt';
+        file_put_contents($translation, implode("\n", [
+            '113',
+            '00:10:32,151 --> 00:10:38,071',
+            'Moral sem mu povedati, da tudi odrasli',
+            'včasih delajo napake.',
+            '',
+            '110 00:10:36,447 - -> 00:10:41,043 – Ne',
+            'igraj se pred temi otroki na filozofa.',
+            'Preprosto opravljaj svoje delo.',
+            '',
+            '114',
+            '00:10:41,369 --> 00:10:45,681',
+            'Ni treba biti filozofski vzgojitelj.',
+            '',
+            '',
+        ]));
+
+        return [$source, $translation];
+    }
+
+    public function testBrokenTimingEchoIsAttributedToTheSource(): void
+    {
+        [$source, $translation] = $this->writeBrokenArrowPair('00:10:36,447 - -> 00:10:41,043');
+
+        $result = $this->validator->validate($source, $translation, 'sl');
+
+        $this->assertFalse($result['valid'], 'The translation is undeliverable regardless of attribution');
+
+        $types = array_column($result['defects'], 'type');
+        $this->assertContains('invalid_format', $types, 'The format error still stands');
+        $this->assertContains('source_corruption_inherited', $types, 'The echoed broken timing is attributed to the source');
+
+        $inherited = array_values(array_filter(
+            $result['defects'],
+            fn (array $d): bool => $d['type'] === 'source_corruption_inherited'
+        ))[0];
+        $this->assertSame('warning', $inherited['severity'], 'Attribution must not fail the model twice');
+        $this->assertSame([7], $inherited['source_lines'], 'The broken source timing line sits at source line 7');
+        $this->assertSame([6], $inherited['translation_lines'], 'The fused echo line sits at translation line 6');
+
+        $this->assertTrue($this->validator->hasDefect('source_corruption_inherited'));
+    }
+
+    public function testBrokenTimingWithoutMalformedSourceCounterpartStaysModelSide(): void
+    {
+        // The same fused echo in the translation, but the source timing is
+        // valid: identical timestamps alone prove nothing - only a
+        // MALFORMED source timing line correlates.
+        [$source, $translation] = $this->writeBrokenArrowPair('00:10:36,447 --> 00:10:41,043');
+
+        $result = $this->validator->validate($source, $translation, 'sl');
+
+        $this->assertFalse($result['valid']);
+        $types = array_column($result['defects'], 'type');
+        $this->assertContains('invalid_format', $types);
+        $this->assertNotContains(
+            'source_corruption_inherited',
+            $types,
+            'A valid source timing never correlates - the break is model-side'
+        );
+    }
 }

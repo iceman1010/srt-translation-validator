@@ -842,6 +842,9 @@ final class SrtTranslationValidator
      * counterpart). A format-VALID source is not automatically clean: two
      * more signatures attribute structurally - the index fusion of error
      * #38 and the empty-cue split of error #42 (see the branches below).
+     * A malformed source correlates two ways: orphan lines that appear
+     * verbatim, and - for broken timing lines that engines echo fused with
+     * index and text - matching timestamp values (error #78, cs->sl).
      *
      * Emits a warning (never an error): the invalid_format error already
      * fails the undeliverable file, and the verdict must not punish the
@@ -895,7 +898,7 @@ final class SrtTranslationValidator
 
         $orphanLineNumbers = [];
         foreach ($translationFormat['errors'] ?? [] as $error) {
-            if (in_array($error['subtype'] ?? '', ['missing_timestamp', 'stray_text'], true)) {
+            if (in_array($error['subtype'] ?? '', ['missing_timestamp', 'stray_text', 'malformed_timestamp'], true)) {
                 $orphanLineNumbers[] = (int) ($error['line'] ?? 0);
             }
         }
@@ -926,21 +929,130 @@ final class SrtTranslationValidator
             }
         }
 
+        // Error #78 class (2026-11-30, cs->sl): no verbatim match can exist
+        // when the corruption is a broken timing line - the engine echoes it
+        // fused with cue index and text into its own malformed timing line.
+        // Correlate on timestamp values instead.
+        [$echoTranslationLines, $echoSourceLines] = $this->malformedTimingEchoMatches(
+            $sourceFormat,
+            $translationFormat,
+            $translationLines,
+            $sourceLines,
+            $matchedTranslationLines
+        );
+        $verbatimCount = count($matchedTranslationLines);
+        $echoCount = count($echoTranslationLines);
+        $matchedTranslationLines = array_merge($matchedTranslationLines, $echoTranslationLines);
+        $matchedSourceLines = array_merge($matchedSourceLines, $echoSourceLines);
+
         if ($matchedTranslationLines === []) {
             return null;
+        }
+
+        $parts = [];
+        if ($verbatimCount > 0) {
+            $parts[] = sprintf(
+                '%d orphan line(s) flagged in the translation appear verbatim in the malformed source file',
+                $verbatimCount
+            );
+        }
+        if ($echoCount > 0) {
+            $parts[] = sprintf(
+                "%d malformed timing line(s) in the translation carry the source's own broken timing line",
+                $echoCount
+            );
         }
 
         return [
             'type' => 'source_corruption_inherited',
             'severity' => 'warning',
             'message' => sprintf(
-                '%d orphan line(s) flagged in the translation appear verbatim in the malformed source file (first at source line %d): the corruption is inherited from the source, not a model failure - the job is still undeliverable',
-                count($matchedTranslationLines),
+                '%s (first matched at source line %d): the corruption is inherited from the source, not a model failure - the job is still undeliverable',
+                implode(' and ', $parts),
                 $matchedSourceLines[0] ?? 0
             ),
             'translation_lines' => $matchedTranslationLines,
             'source_lines' => $matchedSourceLines,
         ];
+    }
+
+    /**
+     * Error #78 class (2026-11-30, cs->sl): the SOURCE's timing line itself
+     * is malformed - a broken arrow ("00:10:36,447 - -> 00:10:41,043").
+     * The engine echoes the broken timing inside its own malformed output
+     * line, with cue index and translated text fused around it
+     * ("110 00:10:36,447 - -> 00:10:41,043 - Ne ..."), so no whole-line
+     * verbatim match can exist. The correlation matches timestamp VALUES:
+     * a translation malformed_timestamp error carrying a timestamp that
+     * also sits in a source malformed_timestamp line is provably inherited
+     * (an independently broken output timing would not reproduce the
+     * source's exact millisecond values, and valid source timings are
+     * never considered - only lines the format gate itself rejected).
+     *
+     * @param array{format: string|null, valid: bool, errors: list<array{line: int, subtype: string, message: string}>} $sourceFormat
+     * @param array{format: string|null, valid: bool, errors: list<array{line: int, subtype: string, message: string}>} $translationFormat
+     * @param list<string> $translationLines raw translation file lines (already trimmed here)
+     * @param list<string> $sourceLines raw source file lines (already trimmed here)
+     * @param list<int> $alreadyMatched translation line numbers attributed by the verbatim pass, skipped here
+     * @return array{list<int>, list<int>} [translation line numbers, source line numbers]
+     */
+    private function malformedTimingEchoMatches(
+        array $sourceFormat,
+        array $translationFormat,
+        array $translationLines,
+        array $sourceLines,
+        array $alreadyMatched
+    ): array {
+        $sourceTimestamps = [];
+        foreach (($sourceFormat['errors'] ?? []) as $error) {
+            if (($error['subtype'] ?? '') !== 'malformed_timestamp') {
+                continue;
+            }
+            $lineNumber = (int) ($error['line'] ?? 0);
+            $raw = trim($sourceLines[$lineNumber - 1] ?? '');
+            foreach ($this->timestampTokens($raw) as $token) {
+                $sourceTimestamps[$token] ??= $lineNumber;
+            }
+        }
+        if ($sourceTimestamps === []) {
+            return [[], []];
+        }
+
+        $matchedTranslationLines = [];
+        $matchedSourceLines = [];
+        foreach (($translationFormat['errors'] ?? []) as $error) {
+            if (($error['subtype'] ?? '') !== 'malformed_timestamp') {
+                continue;
+            }
+            $lineNumber = (int) ($error['line'] ?? 0);
+            if (in_array($lineNumber, $alreadyMatched, true)) {
+                continue;
+            }
+            $raw = trim($translationLines[$lineNumber - 1] ?? '');
+            foreach ($this->timestampTokens($raw) as $token) {
+                if (isset($sourceTimestamps[$token])) {
+                    $matchedTranslationLines[] = $lineNumber;
+                    $matchedSourceLines[] = $sourceTimestamps[$token];
+                    break;
+                }
+            }
+        }
+
+        return [$matchedTranslationLines, $matchedSourceLines];
+    }
+
+    /**
+     * @return list<string> every HH:MM:SS(.|,)mmm token on the line, milliseconds normalised to a dot
+     */
+    private function timestampTokens(string $line): array
+    {
+        if (!preg_match_all('/\d{1,2}:\d{2}:\d{2}[.,]\d{1,3}/', $line, $matches)) {
+            return [];
+        }
+        return array_map(
+            static fn (string $token): string => str_replace(',', '.', $token),
+            $matches[0]
+        );
     }
 
     /**
