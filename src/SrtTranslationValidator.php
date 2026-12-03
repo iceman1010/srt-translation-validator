@@ -739,6 +739,17 @@ final class SrtTranslationValidator
      * Assembles the result array: severity counts, the verdict and, when the
      * comparison ran, the quality block with the failure reasons.
      *
+     * MONEY-CRITICAL: `valid` is a billing bit (see AGENTS.md, "Verdict
+     * Semantics - MONEY-CRITICAL", and docs/knowledge/verdict-policy.md
+     * for the full reasoning chain): valid=true means the customer is
+     * charged and covers the engine cost; valid=false means the operator
+     * absorbs it (the engine vendor is paid either way - nothing else
+     * reads the warnings). Input-caused failures must arrive here with
+     * their defects already downgraded to warnings (the input-error rule
+     * in validate()); only the engine's own failures fail the verdict.
+     * Executable specification: tests/VerdictMoneyMatrixTest.php - never
+     * change verdict semantics without the user's explicit confirmation.
+     *
      * @param list<array> $defects
      * @param array<string, mixed>|null $quality
      * @return array<string, mixed>

@@ -3,17 +3,26 @@
 ## Workflow Rules
 
 ### Verdict Semantics — MONEY-CRITICAL (user rule, set 2026-12-03)
-- `valid` is a **billing bit, not a quality score**. The engine vendor
-  (DeepL/Gemini) is paid on EVERY job, always. The customer is charged ONLY
-  when `valid=true`. **There is NO other billing mechanism** — nothing reads
-  warnings, nothing downstream attributes costs. Never invent, assume, or
-  document one; the fabricated "billing keys on hasDefect" note once
-  recorded an agent assumption as settled policy and cost the user real
-  money on every input-error job.
-- Consequence: `valid=false` means the OPERATOR absorbs the full engine
-  cost. Failing an input-caused defect makes the user pay for the customer's
-  own broken upload — and mass-uploaded corrupt files would drain the
-  account.
+- `valid` is a **billing bit, not a quality score**: it judges whether the
+  AI's translation is correct. valid=true → the customer's payment stands
+  (no refund); valid=false → the operator REFUNDS the customer. The engine
+  vendor (DeepL/Gemini) is paid on EVERY job by the operator — the verdict
+  decides refunds, never who pays the engine. **There is NO other billing
+  mechanism** — nothing reads warnings, nothing downstream attributes
+  costs. Never invent, assume, or document one; the fabricated "billing
+  keys on hasDefect" note once recorded an agent assumption as settled
+  policy and cost the user real money on every input-error job.
+- Anti-hallucination discipline: any claimed downstream mechanism must be
+  verified in the actual production code or confirmed by the user — "the
+  API supports it" is not evidence it exists. If the user corrects the
+  same point twice, the PREMISE is wrong, not the explanation: stop
+  arguing and re-derive from their stated rule. When billing effects are
+  unclear, ASK — one question is cheaper than one wrong verdict. See
+  `docs/knowledge/verdict-policy.md`, "The 2026-12-03 incident".
+- Consequence: `valid=false` means the operator refunds the customer and
+  absorbs the engine cost. Failing an input-caused defect refunds the
+  customer for their own broken upload — and mass-uploading corrupt
+  files would drain the account.
 - **THE RULE: input errors never fail the verdict. Only the engine's own
   failures fail it.** The map:
   - Source format-INVALID + translation broken → **valid** (customer pays;
@@ -34,11 +43,14 @@
   - Unreadable source + broken translation → **invalid** (unattributable:
     cannot distinguish upload garbage from a pipeline glitch).
 - Before ANY change to verdict logic: re-read
-  `docs/knowledge/models/deepl.md` ("POLICY CHANGED 2026-12-03"), state the
-  affected row of the map, and run the full suite (`vendor/bin/phpunit
-  tests`). When recording policy in docs/KB, mark it `[agent-proposed]`
-  until the user confirms, then `[user-confirmed, date]` — never write an
-  agent assumption as the user's decision.
+  `docs/knowledge/verdict-policy.md` (the full reasoning chain — the
+  service's purpose, the money chain, and how to re-derive the correct
+  answer for a novel case), state the affected row of the map, and run
+  the full suite (`vendor/bin/phpunit tests`, including
+  `tests/VerdictMoneyMatrixTest.php`). When recording policy in docs/KB,
+  mark it `[agent-proposed]` until the user confirms, then
+  `[user-confirmed, date]` — never write an agent assumption as the
+  user's decision.
 
 ### Version Bumping — OWNED BY THE USER
 - The version lives in the `VERSION` file at the repository root.
