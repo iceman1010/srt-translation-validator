@@ -378,14 +378,14 @@ class SrtTranslationValidatorTest extends TestCase
         try {
             $result = $this->validator->validate($source, $translation, 'sv');
 
-            $this->assertFalse($result['valid'], 'The mangled translation must stay undeliverable');
+            $this->assertTrue($result['valid'], 'Input-error rule: the fused-index input error must not fail the verdict');
             $types = array_column($result['defects'], 'type');
             $this->assertContains('invalid_format', $types);
             $this->assertContains('source_corruption_inherited', $types, '#38 class: the format failure must be attributed to the fused source');
             $inherited = array_values(array_filter($result['defects'], function ($d) {
                 return $d['type'] === 'source_corruption_inherited';
             }))[0];
-            $this->assertSame('warning', $inherited['severity'], 'The attribution is informational: the error already fails the file');
+            $this->assertSame('warning', $inherited['severity'], 'The attribution is informational: the input error does not fail the verdict');
         } finally {
             @unlink($source);
             @unlink($translation);
@@ -429,14 +429,14 @@ class SrtTranslationValidatorTest extends TestCase
         try {
             $result = $this->validator->validate($source, $translation, 'es');
 
-            $this->assertFalse($result['valid'], 'The split translation must stay undeliverable');
+            $this->assertTrue($result['valid'], 'Input-error rule: the empty-cue input error must not fail the verdict');
             $types = array_column($result['defects'], 'type');
             $this->assertContains('invalid_format', $types);
             $this->assertContains('source_corruption_inherited', $types, '#42 class: the whitespace-split failure must be attributed to the empty source cue');
             $inherited = array_values(array_filter($result['defects'], function ($d) {
                 return $d['type'] === 'source_corruption_inherited';
             }))[0];
-            $this->assertSame('warning', $inherited['severity'], 'The attribution is informational: the error already fails the file');
+            $this->assertSame('warning', $inherited['severity'], 'The attribution is informational: the input error does not fail the verdict');
         } finally {
             @unlink($source);
             @unlink($translation);

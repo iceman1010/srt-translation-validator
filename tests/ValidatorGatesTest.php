@@ -750,10 +750,13 @@ class ValidatorGatesTest extends TestCase
 
         $result = $this->validator->validate($source, $translation, 'ja');
 
-        $this->assertFalse($result['valid'], 'The translation is undeliverable regardless of attribution');
+        $this->assertTrue(
+            $result['valid'],
+            'Input-error rule: a proven source-caused break must not fail the verdict - the uploader pays, the model is not blamed'
+        );
 
         $types = array_column($result['defects'], 'type');
-        $this->assertContains('invalid_format', $types, 'The format error still stands');
+        $this->assertContains('invalid_format', $types, 'The format error is still reported');
         $this->assertContains('source_corruption_inherited', $types, 'The inherited corruption is attributed');
 
         $inherited = array_values(array_filter(
@@ -800,18 +803,20 @@ class ValidatorGatesTest extends TestCase
         $this->assertFalse($this->validator->hasDefect('source_corruption_inherited'));
     }
 
-    public function testCorruptSourceWithoutVerbatimMatchStaysModelSide(): void
+    public function testBothFilesBrokenChargesTheInput(): void
     {
-        // Both files format-invalid, but the orphan lines differ: "both
-        // invalid" alone must not attribute the corruption to the source.
+        // Operator rule (2026-12-03): both files broken = input error, the
+        // customer pays. A verbatim line match is only needed for the
+        // line-precise attribution warning, never for the verdict.
         [$source, $translation] = $this->writeInheritedCorruptionPair('ein ganz anderer satz');
 
         $result = $this->validator->validate($source, $translation, 'ja');
 
-        $this->assertFalse($result['valid']);
+        $this->assertTrue($result['valid'], 'Input-error rule: a defective source charges the job to the input');
         $types = array_column($result['defects'], 'type');
-        $this->assertContains('invalid_format', $types);
-        $this->assertNotContains('source_corruption_inherited', $types, 'Only a verbatim match proves inheritance');
+        $this->assertContains('invalid_format', $types, 'The format error is still reported');
+        $this->assertNotContains('source_corruption_inherited', $types, 'Only a verbatim match proves the line-precise inheritance');
+        $this->assertContains('source_defective', $types, 'The defective source is recorded');
     }
 
     /**
@@ -869,10 +874,13 @@ class ValidatorGatesTest extends TestCase
 
         $result = $this->validator->validate($source, $translation, 'sl');
 
-        $this->assertFalse($result['valid'], 'The translation is undeliverable regardless of attribution');
+        $this->assertTrue(
+            $result['valid'],
+            'Input-error rule: the echoed broken timing must not fail the verdict - the uploader pays'
+        );
 
         $types = array_column($result['defects'], 'type');
-        $this->assertContains('invalid_format', $types, 'The format error still stands');
+        $this->assertContains('invalid_format', $types, 'The format error is still reported');
         $this->assertContains('source_corruption_inherited', $types, 'The echoed broken timing is attributed to the source');
 
         $inherited = array_values(array_filter(
@@ -883,6 +891,29 @@ class ValidatorGatesTest extends TestCase
         $this->assertSame([7], $inherited['source_lines'], 'The broken source timing line sits at source line 7');
         $this->assertSame([6], $inherited['translation_lines'], 'The fused echo line sits at translation line 6');
 
+        $this->assertTrue($this->validator->hasDefect('source_corruption_inherited'));
+    }
+
+    public function testInheritedCorruptionPlusEngineErrorStillChargesInput(): void
+    {
+        // Operator rule (2026-12-03): the input is defective, so the job is
+        // charged to the input even when the engine also broke something -
+        // the engine's contribution stays visible in the warnings.
+        [$source, $translation] = $this->writeBrokenArrowPair('00:10:36,447 - -> 00:10:41,043');
+
+        // Append a genuinely engine-broken cue: target-language orphan text
+        // with no counterpart in the source (error #28 class).
+        file_put_contents($translation, "115\nnapačno podvojena vrstica brez izvora\n", FILE_APPEND);
+
+        $result = $this->validator->validate($source, $translation, 'sl');
+
+        $this->assertTrue(
+            $result['valid'],
+            'Input-error rule: the defective source charges the job to the input even when the engine also broke something'
+        );
+        $types = array_column($result['defects'], 'type');
+        $this->assertContains('invalid_format', $types, 'The engine-caused error is still reported as a warning');
+        $this->assertContains('source_corruption_inherited', $types, 'The broken arrow is still attributed');
         $this->assertTrue($this->validator->hasDefect('source_corruption_inherited'));
     }
 

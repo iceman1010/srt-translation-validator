@@ -845,6 +845,13 @@ TXT;
                 $result['error_count'] ?? 0,
                 $result['warning_count'] ?? 0
             );
+            foreach ($result['defects'] as $defect) {
+                if (in_array($defect['type'] ?? '', ['source_corruption_inherited', 'source_defective'], true)) {
+                    $out .= '  * input-error rule: the format failure is charged to the input - '
+                        . 'the verdict does not fail the translation' . "\n";
+                    break;
+                }
+            }
         } else {
             $out .= sprintf(
                 '  RESULT: FAILED - %d error(s), %d warning(s)' . "\n",

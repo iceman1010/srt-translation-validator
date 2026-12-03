@@ -2,6 +2,44 @@
 
 ## Workflow Rules
 
+### Verdict Semantics — MONEY-CRITICAL (user rule, set 2026-12-03)
+- `valid` is a **billing bit, not a quality score**. The engine vendor
+  (DeepL/Gemini) is paid on EVERY job, always. The customer is charged ONLY
+  when `valid=true`. **There is NO other billing mechanism** — nothing reads
+  warnings, nothing downstream attributes costs. Never invent, assume, or
+  document one; the fabricated "billing keys on hasDefect" note once
+  recorded an agent assumption as settled policy and cost the user real
+  money on every input-error job.
+- Consequence: `valid=false` means the OPERATOR absorbs the full engine
+  cost. Failing an input-caused defect makes the user pay for the customer's
+  own broken upload — and mass-uploaded corrupt files would drain the
+  account.
+- **THE RULE: input errors never fail the verdict. Only the engine's own
+  failures fail it.** The map:
+  - Source format-INVALID + translation broken → **valid** (customer pays;
+    format defects downgraded to warnings; `source_defective` /
+    `source_corruption_inherited` record why).
+  - Source format-valid but fragile, and the break provably sits at the
+    fragile spot (empty-cue ±2s window, #38 fusion, #78 timestamp echo) →
+    **valid**. An unrelated fragile shape (e.g. an empty cue hours away)
+    never excuses engine breakage — charging customers for engine bugs
+    means refunds.
+  - Source broken/unreadable + translation clean → **valid** (verdict
+    skipped, source warning).
+  - Same-language request → **valid** (passthrough; wrong input ≠ engine
+    failure).
+  - **Clean** source + translation defects (format break, merge_timing,
+    verbatim/untranslated, wrong script, loss/drift ratios) → **invalid** —
+    engine's ledger, never charged to the customer.
+  - Unreadable source + broken translation → **invalid** (unattributable:
+    cannot distinguish upload garbage from a pipeline glitch).
+- Before ANY change to verdict logic: re-read
+  `docs/knowledge/models/deepl.md` ("POLICY CHANGED 2026-12-03"), state the
+  affected row of the map, and run the full suite (`vendor/bin/phpunit
+  tests`). When recording policy in docs/KB, mark it `[agent-proposed]`
+  until the user confirms, then `[user-confirmed, date]` — never write an
+  agent assumption as the user's decision.
+
 ### Version Bumping — OWNED BY THE USER
 - The version lives in the `VERSION` file at the repository root.
 - **The agent NEVER edits `VERSION`.** No bumping, no preparing, no "you should

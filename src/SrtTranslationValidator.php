@@ -284,17 +284,25 @@ final class SrtTranslationValidator
         $originalFormat = $this->formatValidator->validateFile($originalPath);
         $translationFormat = $this->formatValidator->validateFile($translationPath);
 
-        // The translation is the artefact under review: any format failure in
-        // the translation is a translation-model failure and fails the job.
+        // The translation is the artefact under review. Input-error rule
+        // (operator, 2026-12-03): the engine vendor is paid on every job
+        // regardless, and the customer is charged only on valid=true, so a
+        // failure caused by the input must not stay valid=false (pure
+        // operator loss, and mass-uploading corrupt files would drain the
+        // account). Three cases:
+        // - source FORMAT-INVALID: both files broken = input charge, the
+        //   customer pays (every translation format error is downgraded);
+        // - source format-VALID but fragile: input charge only where the
+        //   proven correlation attributes the breakage to the fragile spot
+        //   (#38/#42 classes) - an unrelated fragile shape never excuses
+        //   engine breakage (no refunds for engine bugs);
+        // - source unreadable: an unknown/pipeline failure, stays invalid.
         if ($translationFormat['format'] === null || !$translationFormat['valid']) {
             $defects = $this->formatDefects($translationFormat);
 
             // Error #4 class: the corruption that breaks the translation may
-            // sit verbatim in the source file itself (inherited, not
-            // model-caused). The verdict stays false - the file is
-            // undeliverable either way - but the attribution is recorded
-            // separately, so downstream consumers can bill the job to the
-            // user's input instead of to the model.
+            // sit in the source file itself (inherited, not model-caused).
+            // The line-precise attribution is reported when provable.
             $inherited = $this->inheritedCorruptionDefect(
                 $originalFormat,
                 $translationFormat,
@@ -303,6 +311,15 @@ final class SrtTranslationValidator
             );
             if ($inherited !== null) {
                 $defects[] = $inherited;
+            }
+
+            if (($originalFormat['format'] ?? null) !== null && empty($originalFormat['valid'])) {
+                $this->downgradeInputCausedFormatErrors($defects);
+                if ($inherited === null) {
+                    $defects[] = $this->sourceDefectiveDefect($originalFormat);
+                }
+            } elseif ($inherited !== null) {
+                $this->downgradeInheritedFormatErrors($defects, $inherited);
             }
 
             return $this->buildResult($defects);
@@ -846,10 +863,11 @@ final class SrtTranslationValidator
      * verbatim, and - for broken timing lines that engines echo fused with
      * index and text - matching timestamp values (error #78, cs->sl).
      *
-     * Emits a warning (never an error): the invalid_format error already
-     * fails the undeliverable file, and the verdict must not punish the
-     * model for the user's input twice. Downstream billing can distinguish
-     * the classes via hasDefect('source_corruption_inherited').
+     * Emits a warning (never an error) recording the line-precise
+     * attribution: under the input-error rule (2026-12-03) the verdict
+     * passes on any defective source (see sourceIsDefective) - the proven
+     * correlation only sharpens the report. hasDefect(
+     * 'source_corruption_inherited') still distinguishes the class.
      *
      * @param array{format: string|null, valid: bool, errors: list<array{line: int, subtype: string, message: string}>} $sourceFormat
      * @param array{format: string|null, valid: bool, errors: list<array{line: int, subtype: string, message: string}>} $translationFormat
@@ -880,7 +898,7 @@ final class SrtTranslationValidator
                     'type' => 'source_corruption_inherited',
                     'severity' => 'warning',
                     'message' => sprintf(
-                        "source cue text is fused with the next cue's sequence number (first at source line %d) - a missing line break in the upload; the translation's format failure is inherited from the source, not a model failure - the job is still undeliverable",
+                        "source cue text is fused with the next cue's sequence number (first at source line %d) - a missing line break in the upload; the translation's format failure is inherited from the source, not a model failure - input errors do not fail the verdict",
                         $fusionLines[0]
                     ),
                     'source_lines' => $fusionLines,
@@ -967,7 +985,7 @@ final class SrtTranslationValidator
             'type' => 'source_corruption_inherited',
             'severity' => 'warning',
             'message' => sprintf(
-                '%s (first matched at source line %d): the corruption is inherited from the source, not a model failure - the job is still undeliverable',
+                '%s (first matched at source line %d): the corruption is inherited from the source, not a model failure - input errors do not fail the verdict',
                 implode(' and ', $parts),
                 $matchedSourceLines[0] ?? 0
             ),
@@ -1056,6 +1074,81 @@ final class SrtTranslationValidator
     }
 
     /**
+     * Input-error rule (operator, 2026-12-03) for format-VALID but fragile
+     * sources: downgrades only the translation format defects that the
+     * proven correlation attributes to the input (#38 index fusion, #42
+     * empty-cue split). The attribution carries the matched translation
+     * line numbers where the correlation is line-precise; only those
+     * defects are downgraded. The structural #38 class carries no line
+     * list - the lost line break explains the whole breakage - so every
+     * format defect is downgraded. Anything NOT attributed keeps error
+     * severity and still fails the verdict: an engine-caused break is
+     * never excused (no charging customers for engine bugs, no refunds).
+     *
+     * @param list<array<string, mixed>> $defects
+     * @param array<string, mixed> $inherited
+     */
+    private function downgradeInheritedFormatErrors(array &$defects, array $inherited): void
+    {
+        $attributedLines = $inherited['translation_lines'] ?? [];
+        foreach ($defects as &$defect) {
+            if (($defect['type'] ?? '') !== 'invalid_format' || ($defect['severity'] ?? '') !== 'error') {
+                continue;
+            }
+            if ($attributedLines === [] || in_array($defect['line'] ?? null, $attributedLines, true)) {
+                $defect['severity'] = 'warning';
+                $defect['message'] .= ' [input error: inherited from the source - does not fail the verdict]';
+            }
+        }
+        unset($defect);
+    }
+
+    /**
+     * Downgrades every translation format defect to a warning: under the
+     * input-error rule the source is defective, so the format failure does
+     * not fail the verdict - the customer pays for the job. The defects
+     * stay in the report (severity warning) so the operator still sees
+     * what broke.
+     *
+     * @param list<array<string, mixed>> $defects
+     */
+    private function downgradeInputCausedFormatErrors(array &$defects): void
+    {
+        foreach ($defects as &$defect) {
+            if (($defect['type'] ?? '') !== 'invalid_format' || ($defect['severity'] ?? '') !== 'error') {
+                continue;
+            }
+            $defect['severity'] = 'warning';
+            $defect['message'] .= ' [input error: the source file is defective - does not fail the verdict]';
+        }
+        unset($defect);
+    }
+
+    /**
+     * The input-error marker for a format-INVALID source with no
+     * line-precise inheritance match: both files are broken, so the job is
+     * charged to the input (the verdict passes, the customer pays) and the
+     * report records which side owns the breakage.
+     *
+     * @param array{format: string|null, valid: bool, errors?: list<array{line: int, subtype: string, message: string}>} $sourceFormat
+     * @return array<string, mixed>
+     */
+    private function sourceDefectiveDefect(array $sourceFormat): array
+    {
+        $errors = $sourceFormat['errors'] ?? [];
+
+        return [
+            'type' => 'source_defective',
+            'severity' => 'warning',
+            'message' => sprintf(
+                'the source file itself failed the format check (%d error(s), first at line %d): the translation format failure is charged to the input - input errors do not fail the verdict',
+                count($errors),
+                (int) ($errors[0]['line'] ?? 0)
+            ),
+        ];
+    }
+
+    /**
      * Error #42 class (found 2026-11-27, uk->es): a format-VALID source can
      * carry empty, text-less cues - timing-only blocks, each reported by the
      * format validator as an empty_cue warning. Engines merge the cues
@@ -1071,8 +1164,9 @@ final class SrtTranslationValidator
      * over a source without a nearby empty cue stays model-side.
      *
      * Emits the same source_corruption_inherited warning as the other
-     * inheritance branches: the invalid_format error already fails the
-     * undeliverable file, the warning only records who owns it.
+     * inheritance branches, and the input-error rule applies: the attributed
+     * errors are downgraded (see downgradeInputCausedFormatErrors) and do
+     * not fail the verdict.
      *
      * @param array{format: string|null, valid: bool, errors: list<array{line: int, subtype: string, message: string}>, warnings?: list<array{line: int, subtype: string, message: string}>} $sourceFormat
      * @param array{format: string|null, valid: bool, errors: list<array{line: int, subtype: string, message: string}>} $translationFormat
@@ -1154,7 +1248,7 @@ final class SrtTranslationValidator
             'type' => 'source_corruption_inherited',
             'severity' => 'warning',
             'message' => sprintf(
-                '%d orphan line(s) in the translation follow a whitespace-only line that splits a cue in two, and the source has an empty, text-less cue at that same spot (first at source line %d): the engine merged around the empty cue and its output structure broke - inherited from the source, not a model failure - the job is still undeliverable',
+                '%d orphan line(s) in the translation follow a whitespace-only line that splits a cue in two, and the source has an empty, text-less cue at that same spot (first at source line %d): the engine merged around the empty cue and its output structure broke - inherited from the source, not a model failure - input errors do not fail the verdict',
                 count($matchedTranslationLines),
                 $matchedSourceLines[0] ?? 0
             ),
