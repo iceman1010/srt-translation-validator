@@ -26,6 +26,9 @@ use SrtValidator\SrtTranslationValidator;
  *       fragile spot (empty-cue ±2s window, index fusion, timing echo)
  *   V4  source broken/unreadable, translation clean (verdict skipped)
  *   V5  same-language request (wrong input, not an engine failure)
+ *   V6  textless (timing-only) source, unchanged copy (user-confirmed
+ *       2026-12-29 after #227: nothing to translate, input artifact,
+ *       recorded with a specific input warning)
  *
  *   OPERATOR ABSORBS (invalid - engine's ledger, never charged to the
  *   customer: charging customers for engine bugs means refunds):
@@ -165,6 +168,44 @@ class VerdictMoneyMatrixTest extends TestCase
 
         $this->assertTrue($result['valid'], 'V5: same-language request is wrong input, not an engine failure - the customer pays');
         $this->assertSame(0, $result['error_count'], 'A passthrough must not fail the job');
+    }
+
+    public function testRowV6_CustomerPays_TextlessTimingOnlySource(): void
+    {
+        // #227-class shape (2026-12-29): a cue-timing skeleton with zero
+        // text lines (raw production bytes: CRLF), "translated" to a
+        // byte-identical file. The engine had nothing to translate - an
+        // unchanged copy is the correct output. User-confirmed billing:
+        // the customer pays, with a specific input warning.
+        $skeleton = "1\r\n00:00:34,498 --> 00:00:38,439\r\n\r\n2\r\n00:00:39,376 --> 00:00:44,390\r\n\r\n3\r\n00:01:11,338 --> 00:01:16,679\r\n";
+        $source = $this->tmp . '/v6-src.en.srt';
+        $translation = $this->tmp . '/v6-tgt.fi.srt';
+        file_put_contents($source, $skeleton);
+        file_put_contents($translation, $skeleton);
+
+        $result = $this->validator->validate($source, $translation, 'fi');
+
+        $this->assertTrue($result['valid'], 'V6: a textless source has nothing to translate - the customer pays');
+        $this->assertSame(0, $result['error_count'], 'The verbatim gates must not fire on a textless input');
+        $types = array_column($result['defects'], 'type');
+        $this->assertContains('source_textless', $types, 'the specific input warning must be present');
+        $this->assertNotContains('untranslated_copy', $types, 'verbatim is the correct output here, not a defect');
+        $this->assertNotContains('source_parse_failed', $types, 'the file is format-valid - not a parse failure');
+    }
+
+    public function testRowV6_TextlessSourceWithAnyTextStaysUnderNormalGates(): void
+    {
+        // Strictness guard: a source with ANY text (even a lone music
+        // note) is NOT textless - the normal gates keep applying.
+        $source = $this->tmp . '/v6b-src.en.srt';
+        $translation = $this->tmp . '/v6b-tgt.fi.srt';
+        file_put_contents($source, "1\n00:00:34,498 --> 00:00:38,439\n♪\n\n2\n00:00:39,376 --> 00:00:44,390\n♪\n");
+        file_put_contents($translation, "1\n00:00:34,498 --> 00:00:38,439\n♪\n\n2\n00:00:39,376 --> 00:00:44,390\n♪\n");
+
+        $result = $this->validator->validate($source, $translation, 'fi');
+
+        $types = array_column($result['defects'], 'type');
+        $this->assertNotContains('source_textless', $types, 'a music-note-only file is not textless');
     }
 
     // ------------------------------------------------------------------

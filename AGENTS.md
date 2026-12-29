@@ -94,6 +94,15 @@
   **Consult it before investigating translation errors, and record new
   durable findings there** (evidence = error id + date, never full subtitle
   text — dumps are copyrighted, local only).
+- **Every investigated error MUST end in a KB record** (user rule,
+  2026-12-04). An investigation is not complete until the finding has a
+  row in the case log of the appropriate `docs/knowledge/models/<model>.md`
+  — one row per error id, engine + language pair named together — plus a
+  dated bullet in the matching class section when it extends a known
+  pattern (e.g. the merge wave). Novel/unverified observations go in as
+  explicitly-marked open questions, never silently dropped. The case logs
+  are the per-engine problem history: an error absent from them is
+  treated as work left unfinished.
 - **ALWAYS ask for the user's approval before implementing any change** —
   present the plan first, wait for an explicit yes.
 - **When reporting errors, ALWAYS name the engine and the language pair

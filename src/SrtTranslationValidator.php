@@ -367,7 +367,23 @@ final class SrtTranslationValidator
         $original = $this->parseSubtitles($originalPath);
         $translation = $this->parseSubtitles($translationPath);
         if ($original === null) {
-            $defects[] = $this->sourceParseFailedDefect($originalFormat, true);
+            // A format-valid source the subtitle library still cannot
+            // parse is, in practice, the textless (timing-only) class
+            // (#227: 448 perfect cue skeletons, zero text lines - the
+            // 1.x library refuses such files outright while the 0.3.x
+            // line parses them into empty-text cues). When raw-content
+            // textlessness is proven, say THAT instead of a misleading
+            // parse failure; either way the verdict is skipped and the
+            // customer pays (input artifact, not an engine failure).
+            if ($this->rawContentIsTextless($originalPath)) {
+                $defects[] = [
+                    'type' => 'source_textless',
+                    'severity' => 'warning',
+                    'message' => 'Source file is format-valid but contains no text to translate (timing-only input) - an unchanged copy is the correct output for a textless source; verbatim/untranslated gates skipped, customer pays',
+                ];
+            } else {
+                $defects[] = $this->sourceParseFailedDefect($originalFormat, true);
+            }
             return $this->buildResult($defects);
         }
         if ($translation === null) {
@@ -428,6 +444,26 @@ final class SrtTranslationValidator
                 ),
                 'copy_pairs' => $stats['copy_pairs'],
             ];
+        }
+
+        // Textless (timing-only) source: cues exist but there is no text
+        // anywhere (production error #227: a 448-cue timing skeleton with
+        // zero text lines arrived as an en->fi job). The engine had
+        // nothing to translate - returning the cue skeleton unchanged IS
+        // the correct output for this input - so the verbatim gates are
+        // meaningless here and must never fail the file. Operator ruling
+        // 2026-12-29: input artifact, the customer pays, recorded with a
+        // specific input warning.
+        if ($this->isTextlessSource($originalBlocks)) {
+            $defects[] = [
+                'type' => 'source_textless',
+                'severity' => 'warning',
+                'message' => sprintf(
+                    'Source file contains %d cues but no text to translate (timing-only input) - an unchanged copy is the correct output for a textless source; verbatim/untranslated gates skipped, customer pays',
+                    count($originalBlocks)
+                ),
+            ];
+            $passthrough = true;
         }
 
         // Mixed-language source: copy pairs whose text is predominantly the
@@ -1632,6 +1668,58 @@ final class SrtTranslationValidator
      *
      * @param list<array{lines: list<string>}> $sourceBlocks
      */
+    /**
+     * A textless (timing-only) source: cues exist, but not a single line
+     * carries any non-whitespace text (#227 class - a cue-timing
+     * skeleton stripped of its text before upload). Strict by design:
+     * anything with ANY text (even a lone music note) stays under the
+     * normal gates; only literally textless files take this path.
+     *
+     * @param list<array{start: float, end: float, lines: list<string>}> $blocks
+     */
+    private function isTextlessSource(array $blocks): bool
+    {
+        if ($blocks === []) {
+            return false;
+        }
+        foreach ($blocks as $block) {
+            foreach (($block['lines'] ?? []) as $line) {
+                if (trim((string) $line) !== '') {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Textlessness proven from the RAW file content (vendor-independent):
+     * drop cue-number lines, timing lines and blank lines - anything
+     * left is text. Used when the subtitle library refuses a
+     * format-valid file, to distinguish the textless class (#227) from
+     * genuine corruption.
+     */
+    private function rawContentIsTextless(string $path): bool
+    {
+        $content = @file_get_contents($path);
+        if ($content === false) {
+            return false;
+        }
+        foreach (preg_split('/\r\n|\r|\n/', $content) ?: [] as $line) {
+            $line = trim($line);
+            if ($line === ''
+                || preg_match('/^\d+$/', $line) === 1
+                || preg_match('/^\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}\s*-->\s*\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}$/', $line) === 1
+            ) {
+                continue;
+            }
+            return false; // found text
+        }
+
+        return true;
+    }
+
     private function isSameLanguagePassthrough(array $sourceBlocks, string $targetLanguage): bool
     {
         $target = ScriptChecker::baseLanguage($targetLanguage);
