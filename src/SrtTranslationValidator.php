@@ -454,14 +454,17 @@ final class SrtTranslationValidator
         // meaningless here and must never fail the file. Operator ruling
         // 2026-12-29: input artifact, the customer pays, recorded with a
         // specific input warning.
-        if ($this->isTextlessSource($originalBlocks)) {
+        //
+        // Decided from the RAW CONTENT, never from the parsed blocks:
+        // the subtitle libraries disagree wildly on textless files (the
+        // 1.x line refuses them; 0.3.x merges all index/timing lines
+        // into ONE garbage caption whose "text" is the cue numbers and
+        // timestamps), so the parsed blocks cannot be trusted here.
+        if ($this->rawContentIsTextless($originalPath)) {
             $defects[] = [
                 'type' => 'source_textless',
                 'severity' => 'warning',
-                'message' => sprintf(
-                    'Source file contains %d cues but no text to translate (timing-only input) - an unchanged copy is the correct output for a textless source; verbatim/untranslated gates skipped, customer pays',
-                    count($originalBlocks)
-                ),
+                'message' => 'Source file contains no text to translate (timing-only input) - an unchanged copy is the correct output for a textless source; verbatim/untranslated gates skipped, customer pays',
             ];
             $passthrough = true;
         }
@@ -1669,36 +1672,13 @@ final class SrtTranslationValidator
      * @param list<array{lines: list<string>}> $sourceBlocks
      */
     /**
-     * A textless (timing-only) source: cues exist, but not a single line
-     * carries any non-whitespace text (#227 class - a cue-timing
-     * skeleton stripped of its text before upload). Strict by design:
-     * anything with ANY text (even a lone music note) stays under the
-     * normal gates; only literally textless files take this path.
-     *
-     * @param list<array{start: float, end: float, lines: list<string>}> $blocks
-     */
-    private function isTextlessSource(array $blocks): bool
-    {
-        if ($blocks === []) {
-            return false;
-        }
-        foreach ($blocks as $block) {
-            foreach (($block['lines'] ?? []) as $line) {
-                if (trim((string) $line) !== '') {
-                    return false;
-                }
-            }
-        }
-
-        return true;
-    }
-
     /**
      * Textlessness proven from the RAW file content (vendor-independent):
      * drop cue-number lines, timing lines and blank lines - anything
-     * left is text. Used when the subtitle library refuses a
-     * format-valid file, to distinguish the textless class (#227) from
-     * genuine corruption.
+     * left is text. Used both for the post-parse guard and when the
+     * subtitle library refuses a format-valid file (the libraries
+     * disagree on textless files), to distinguish the textless class
+     * (#227) from genuine corruption.
      */
     private function rawContentIsTextless(string $path): bool
     {
